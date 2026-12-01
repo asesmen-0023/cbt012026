@@ -232,12 +232,32 @@
         <!-- TAHAP 3: EMBEDDED GOOGLE FORM UJIAN -->
     <div id="examFrameContainer" class="hidden fixed inset-x-0 top-0 bg-slate-900 z-50 flex flex-col w-full" style="height:100dvh;">
 
-        <!-- BAR ATAS: tombol selesai besar, selalu terlihat -->
+        <!-- BAR ATAS: info ujian, timer, status jaringan, refresh & tombol selesai -->
         <div id="finishBar" class="shrink-0 bg-blue-700 px-3 pb-2 shadow-lg" style="padding-top: calc(0.4rem + env(safe-area-inset-top));">
-            <div class="flex items-center gap-2 text-white mb-1.5">
-                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
-                <span id="activeExamTitle" class="font-bold text-[11px] truncate">Mode Ujian</span>
+            <div class="flex items-center justify-between gap-2 text-white mb-1.5">
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+                    <span id="activeExamTitle" class="font-bold text-[11px] truncate">Mode Ujian</span>
+                </div>
+
+                <div class="flex items-center gap-1.5 shrink-0">
+                    <span id="examTimerBadge" class="bg-slate-900/75 text-white text-[11px] font-mono font-bold px-2.5 py-1 rounded-full">
+                        ⏱ Memuat...
+                    </span>
+                    <span id="netStatusBadge" class="bg-emerald-700 text-white text-[11px] font-bold px-2.5 py-1 rounded-full">
+                        ● Online
+                    </span>
+                    <button type="button" id="btnReloadForm" onclick="handleExamIframeReload()" title="Refresh Halaman"
+                        class="bg-white/20 hover:bg-white/30 text-white font-bold text-xs px-2.5 py-1 rounded-full transition active:scale-95">
+                        ↻
+                    </button>
+                </div>
             </div>
+
+            <div id="refreshHintToast" class="hidden mb-1.5 text-center bg-amber-300 text-slate-900 text-[11px] font-extrabold py-1 px-2 rounded-lg">
+                Klik 1x lagi untuk refresh
+            </div>
+
             <button onclick="openFinishDialog()" class="finish-cta w-full min-h-[56px] rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-900 border-2 border-white flex flex-col items-center justify-center leading-tight active:scale-95 transition">
                 <span class="text-lg font-black tracking-wide">🏁 SELESAI UJIAN</span>
                 <span class="text-[11px] font-semibold opacity-80">Tekan setelah tombol KIRIM di Google Form</span>
@@ -246,7 +266,20 @@
 
         <div class="flex-1 min-h-0 w-full relative bg-white">
             <iframe id="examIframe" class="w-full h-full border-0" src="" allowfullscreen
-    sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
+                sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
+
+            <!-- OVERLAY SAAT WAKTU UJIAN HABIS -->
+            <div id="examExpiredOverlay" class="hidden absolute inset-0 bg-slate-900/95 text-white flex flex-col items-center justify-center p-6 text-center z-20">
+                <div class="w-14 h-14 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center text-3xl mb-3">⏱</div>
+                <h3 class="text-lg font-black mb-1">Waktu Ujian Telah Habis</h3>
+                <p class="text-xs text-slate-300 max-w-xs leading-relaxed mb-5">
+                    Masa berlaku ujian telah berakhir. Akses formulir Google Form ditutup.
+                </p>
+                <button type="button" onclick="openFinishDialog()"
+                    class="bg-amber-400 hover:bg-amber-500 text-slate-900 font-extrabold text-xs px-5 py-3 rounded-xl transition active:scale-95">
+                    Lanjut ke Konfirmasi Selesai
+                </button>
+            </div>
         </div>
     </div>
 
