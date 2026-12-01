@@ -61,6 +61,15 @@ let iframeLoadCount = 0;
 let isInteractingWithForm = false;
 let submissionWatcher = null;
 
+// Timer & Jaringan SEB
+let sebExamEndMillis = 0;
+let sebServerOffsetMs = 0;
+let sebCountdownTimer = null;
+let sebReloadArmedAt = 0;
+let sebWarnedFiveMin = false;
+let sebWarnedOneMin = false;
+let sebIsTimeLocked = false;
+
 // ==========================================
 // 0. SISTEM AUDIO MP3, PENGUAT 3X & SYNTHESIZER
 // ==========================================
@@ -300,6 +309,7 @@ function requestFullscreenMode() {
 function isGameTransition() {
     return Date.now() < (window.cbtGameGuardUntil || 0);
 }
+
 function triggerViolationNotice(reason) {
     if (!isExamActive) return;
     if (isGameTransition()) return;
@@ -480,6 +490,7 @@ async function loadAvailableExams(studentClass) {
         const isFinished = completedSubjectIds.has(examIdStr);
         const subjectName = exam.subject_name || exam.mata_pelajaran || 'Uji Coba Ujian';
         const formUrl = exam.form_url || exam.link_form || '';
+        const endTimeRaw = exam.end_time || '';
 
         return `
         <div class="exam-card flex justify-between items-center ${isFinished ? 'opacity-60 bg-slate-50' : ''}">
@@ -492,7 +503,7 @@ async function loadAvailableExams(studentClass) {
                     🔒 Selesai
                 </span>
             ` : `
-                <button onclick="promptExamToken('${exam.id}', '${encodeURIComponent(subjectName)}', '${encodeURIComponent(formUrl)}')" class="text-xs font-bold text-blue-600 hover:text-blue-700 flex items-center gap-1 active:scale-95 transition">
+                <button onclick="promptExamToken('${exam.id}', '${encodeURIComponent(subjectName)}', '${encodeURIComponent(formUrl)}', '${encodeURIComponent(endTimeRaw)}')" class="text-xs font-bold text-blue-600 hover:text-blue-700 flex items-center gap-1 active:scale-95 transition">
                     Mulai &rarr;
                 </button>
             `}
@@ -500,12 +511,13 @@ async function loadAvailableExams(studentClass) {
     }).join('');
 }
 
-function promptExamToken(id, name, formUrl) {
+function promptExamToken(id, name, formUrl, endTime = '') {
     playSound('click');
     activeExam = {
         id: String(id).trim(),
         subjectName: decodeURIComponent(name),
-        formUrl: decodeURIComponent(formUrl)
+        formUrl: decodeURIComponent(formUrl),
+        endTime: decodeURIComponent(endTime || '')
     };
 
     document.getElementById('inputExamToken').value = '';
@@ -590,8 +602,210 @@ function startExamDirectly() {
     frameContainer?.classList.remove('hidden');
     requestFullscreenMode();
 
-        
+    updateSebNetworkStatusUI();
+    startSebExamCountdown(activeExam.endTime || '');
+    syncSebServerClockOffset().then(() => {
+        if (sebExamEndMillis > 0 && (Date.now() + sebServerOffsetMs) >= sebExamEndMillis) {
+            lockGoogleFormAccessOnTimeout();
+        }
+    });
 }
+
+// ==========================================
+// 3B. TIMER MASA BERLAKU UJIAN & JARINGAN SEB
+// ==========================================
+function updateSebNetworkStatusUI() {
+    const badge = document.getElementById('netStatusBadge');
+    if (!badge) return;
+    const online = navigator.onLine;
+    badge.textContent = online ? '● Online' : '● Offline';
+    badge.className = online
+        ? 'bg-emerald-700 text-white text-[11px] font-bold px-2.5 py-1 rounded-full'
+        : 'bg-rose-600 text-white text-[11px] font-bold px-2.5 py-1 rounded-full';
+}
+
+function handleExamIframeReload() {
+    if (sebIsTimeLocked || !activeExam) return;
+
+    if (!navigator.onLine) {
+        showModernAlert(
+            'Koneksi internet belum tersambung. Tunggu indikator menjadi Online sebelum me-refresh.',
+            'Jaringan Terputus',
+            'error'
+        );
+        return;
+    }
+
+    const now = Date.now();
+    if (now - sebReloadArmedAt < 3000) {
+        sebReloadArmedAt = 0;
+        const hint = document.getElementById('refreshHintToast');
+        if (hint) hint.classList.add('hidden');
+
+        playSound('click');
+        const iframe = document.getElementById('examIframe');
+        if (iframe && activeExam.formUrl) {
+            iframe.src = 'about:blank';
+            setTimeout(() => {
+                if (!sebIsTimeLocked && activeExam?.formUrl) {
+                    iframe.src = activeExam.formUrl;
+                }
+            }, 120);
+        }
+    } else {
+        sebReloadArmedAt = now;
+        const hint = document.getElementById('refreshHintToast');
+        if (hint) {
+            hint.textContent = 'Klik 1x lagi untuk refresh';
+            hint.classList.remove('hidden');
+            setTimeout(() => hint.classList.add('hidden'), 2500);
+        }
+    }
+}
+
+function lockGoogleFormAccessOnTimeout() {
+    if (sebIsTimeLocked) return;
+    sebIsTimeLocked = true;
+
+    if (sebCountdownTimer) {
+        clearInterval(sebCountdownTimer);
+        sebCountdownTimer = null;
+    }
+
+    const iframe = document.getElementById('examIframe');
+    const expiredOverlay = document.getElementById('examExpiredOverlay');
+    const reloadBtn = document.getElementById('btnReloadForm');
+    const timerBadge = document.getElementById('examTimerBadge');
+
+    if (iframe) {
+        iframe.onload = null;
+        iframe.src = 'about:blank';
+        iframe.classList.add('hidden');
+    }
+    if (expiredOverlay) {
+        expiredOverlay.classList.remove('hidden');
+    }
+    if (reloadBtn) {
+        reloadBtn.disabled = true;
+        reloadBtn.classList.add('opacity-40');
+    }
+    if (timerBadge) {
+        timerBadge.textContent = '⏱ 00:00:00';
+        timerBadge.className = 'bg-rose-600 text-white text-[11px] font-mono font-bold px-2.5 py-1 rounded-full';
+    }
+
+    playSound('alert_error');
+}
+
+async function syncSebServerClockOffset() {
+    if (!currentClient?.supabaseUrl) return;
+    try {
+        const res = await fetch(`${currentClient.supabaseUrl}/rest/v1/`, {
+            method: 'HEAD',
+            cache: 'no-store'
+        });
+        const dateHeader = res.headers.get('Date');
+        if (dateHeader) {
+            const serverMillis = Date.parse(dateHeader);
+            if (!Number.isNaN(serverMillis)) {
+                sebServerOffsetMs = serverMillis - Date.now();
+            }
+        }
+    } catch (_) {
+        // Fallback ke waktu lokal bila header Date tidak terbaca
+    }
+}
+
+function startSebExamCountdown(rawEndTime) {
+    if (sebCountdownTimer) {
+        clearInterval(sebCountdownTimer);
+        sebCountdownTimer = null;
+    }
+
+    sebWarnedFiveMin = false;
+    sebWarnedOneMin = false;
+    sebIsTimeLocked = false;
+
+    const iframe = document.getElementById('examIframe');
+    const expiredOverlay = document.getElementById('examExpiredOverlay');
+    const reloadBtn = document.getElementById('btnReloadForm');
+    const timerBadge = document.getElementById('examTimerBadge');
+
+    if (expiredOverlay) expiredOverlay.classList.add('hidden');
+    if (iframe) iframe.classList.remove('hidden');
+    if (reloadBtn) {
+        reloadBtn.disabled = false;
+        reloadBtn.classList.remove('opacity-40');
+    }
+
+    const parsedEnd = rawEndTime ? Date.parse(rawEndTime) : 0;
+    sebExamEndMillis = Number.isNaN(parsedEnd) ? 0 : parsedEnd;
+
+    if (!sebExamEndMillis) {
+        if (timerBadge) {
+            timerBadge.textContent = '⏱ Bebas Waktu';
+            timerBadge.className = 'bg-slate-900/75 text-white text-[11px] font-mono font-bold px-2.5 py-1 rounded-full';
+        }
+        return;
+    }
+
+    const updateTimer = () => {
+        if (!isExamActive || sebIsTimeLocked) return;
+
+        const nowServer = Date.now() + sebServerOffsetMs;
+        const remainingMs = sebExamEndMillis - nowServer;
+
+        if (remainingMs <= 0) {
+            lockGoogleFormAccessOnTimeout();
+            return;
+        }
+
+        const totalSec = Math.floor(remainingMs / 1000);
+        const hrs = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+        const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+        const secs = String(totalSec % 60).padStart(2, '0');
+
+        if (timerBadge) {
+            timerBadge.textContent = `⏱ ${hrs}:${mins}:${secs}`;
+            timerBadge.className = totalSec <= 300
+                ? 'bg-rose-600 text-white text-[11px] font-mono font-bold px-2.5 py-1 rounded-full animate-pulse'
+                : 'bg-slate-900/75 text-white text-[11px] font-mono font-bold px-2.5 py-1 rounded-full';
+        }
+
+        if (totalSec <= 300 && !sebWarnedFiveMin) {
+            sebWarnedFiveMin = true;
+            showModernAlert(
+                'Waktu ujian tinggal 5 menit! Segera klik tombol KIRIM di Google Form.',
+                'Peringatan Waktu',
+                'error'
+            );
+        }
+
+        if (totalSec <= 60 && !sebWarnedOneMin) {
+            sebWarnedOneMin = true;
+            showModernAlert(
+                'Waktu kurang dari 1 menit! Segera kirim jawaban Anda sekarang.',
+                'Waktu Hampir Habis',
+                'error'
+            );
+        }
+    };
+
+    updateTimer();
+    sebCountdownTimer = setInterval(updateTimer, 1000);
+}
+
+function stopSebExamCountdown() {
+    if (sebCountdownTimer) {
+        clearInterval(sebCountdownTimer);
+        sebCountdownTimer = null;
+    }
+    sebReloadArmedAt = 0;
+    sebIsTimeLocked = false;
+}
+
+window.addEventListener('online', updateSebNetworkStatusUI);
+window.addEventListener('offline', updateSebNetworkStatusUI);
 
 // Simpan status selesai tanpa mengirim data pelanggaran ke server Supabase
 async function markExamCompleted() {
@@ -620,6 +834,7 @@ async function markExamCompleted() {
 }
 
 function finishExamUI() {
+    stopSebExamCountdown();
     if (submissionWatcher) {
         clearInterval(submissionWatcher);
         submissionWatcher = null;
@@ -694,6 +909,7 @@ async function submitFinish() {
 }
 
 function logoutExam() {
+    stopSebExamCountdown();
     if (submissionWatcher) {
         clearInterval(submissionWatcher);
         submissionWatcher = null;
